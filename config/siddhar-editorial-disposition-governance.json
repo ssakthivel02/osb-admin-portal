@@ -5,6 +5,7 @@
   "fingerprintAlgorithm": "SHA256_CANONICAL_JSON_V1",
   "fingerprintPattern": "^sha256:[a-f0-9]{64}$",
   "noRightsDecisionFingerprint": "NONE",
+  "supersessionRootValue": "NONE",
   "finalDispositions": [
     "CORRECTION_EVIDENCE_ONLY",
     "HOLD_FOR_REVIEW",
