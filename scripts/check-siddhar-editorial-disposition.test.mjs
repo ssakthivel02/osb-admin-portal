@@ -129,6 +129,7 @@ const editorialGovernance = {
   fingerprintAlgorithm: 'SHA256_CANONICAL_JSON_V1',
   fingerprintPattern: '^sha256:[a-f0-9]{64}$',
   noRightsDecisionFingerprint: 'NONE',
+  supersessionRootValue: 'NONE',
   finalDispositions: [
     'CORRECTION_EVIDENCE_ONLY',
     'HOLD_FOR_REVIEW',
@@ -381,6 +382,7 @@ function restrictedDecision({
       schemaVersion: 1,
       decisionId: id,
       packetId: packetValue.packetId,
+      supersedesDecisionId,
       manifestItemId,
       rightsStatus: 'RESTRICTED',
       rightsReviewerId: editorialReviewerId,
@@ -414,6 +416,7 @@ function editorialDecision({
   rightsDecisionValue = packetValue.rights.decisionId === 'UNRESOLVED'
     ? null
     : restrictedDecision({ packetValue }).value,
+  supersedesDecisionId = 'NONE',
   overrides = {},
 } = {}) {
   return {
