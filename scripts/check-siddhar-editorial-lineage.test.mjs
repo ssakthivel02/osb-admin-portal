@@ -796,10 +796,16 @@ describe('Siddhar editorial supersession lineage', () => {
     expect(result.crossSubjectSupersessionCount).toBe(1);
   });
 
-  it('allows independent current histories for different packets', () => {
+  it('allows independent current histories for different packets and manifest controls', () => {
     const root = createRoot();
     const firstPacket = packet({ root, id: 'SID-SUB-20260701-001' });
-    const secondPacket = packet({ root, id: 'SID-SUB-20260701-002' });
+    const secondPacket = packet({
+      root,
+      id: 'SID-SUB-20260701-002',
+      manifestItemId: 'SID-EV-002',
+      manifestStatusObserved: 'CONTRADICTED_DO_NOT_PUBLISH',
+      proposedDisposition: 'CORRECTION_EVIDENCE_ONLY',
+    });
     const result = validate({
       root,
       packets: [packetFile(firstPacket), packetFile(secondPacket)],
@@ -813,6 +819,7 @@ describe('Siddhar editorial supersession lineage', () => {
           packetValue: secondPacket,
           id: 'SID-ED-DEC-20260707-002',
           decidedOn: '2026-07-07',
+          finalDisposition: 'CORRECTION_EVIDENCE_ONLY',
         }),
       ],
     });
