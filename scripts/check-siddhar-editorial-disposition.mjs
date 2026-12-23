@@ -1769,7 +1769,7 @@ export function validateSiddharEditorialDisposition({
     );
   }
 
-  for (const [packetId, decisionIds] of decisionsByPacket.entries()) {
+  for (const decisionIds of decisionsByPacket.values()) {
     const currentIds = decisionIds.filter(
       (decisionId) => lineage.lineageStateByDecisionId.get(decisionId) === 'CURRENT',
     );
