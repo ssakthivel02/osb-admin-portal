@@ -222,13 +222,17 @@ function cloneJson(value) {
 function writeSource(root, packetId) {
   const path = `docs/content-intake/evidence/uploads/source-${packetId}.pdf`;
   const absolute = join(root, path);
+  const content = Buffer.concat([
+    pdf,
+    Buffer.from(`% packet-fixture:${packetId}\n`),
+  ]);
   mkdirSync(dirname(absolute), { recursive: true });
-  writeFileSync(absolute, pdf);
+  writeFileSync(absolute, content);
   return {
     path,
-    sha256: sha256(pdf),
+    sha256: sha256(content),
     mimeType: 'application/pdf',
-    sizeBytes: pdf.length,
+    sizeBytes: content.length,
   };
 }
 
