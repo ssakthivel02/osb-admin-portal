@@ -3,6 +3,7 @@
   "decisionId": "SID-ED-DEC-YYYYMMDD-001",
   "packetId": "SID-SUB-YYYYMMDD-001",
   "manifestItemId": "SID-EV-000",
+  "supersedesDecisionId": "NONE",
   "finalDisposition": "HOLD_FOR_REVIEW",
   "editorialReviewerId": "SID-REV-REPLACE1",
   "decidedOn": "YYYY-MM-DD",
