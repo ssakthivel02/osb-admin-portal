@@ -84,6 +84,7 @@ const DECISION_FIELDS = [
   'rightsStatusObserved',
   'schemaVersion',
   'subjectFingerprintAlgorithm',
+  'supersedesDecisionId',
 ];
 const PACKET_ID = /^SID-SUB-\d{8}-\d{3}$/;
 const MANIFEST_ID = /^SID-EV-\d{3}$/;
@@ -244,6 +245,7 @@ export function parseSiddharEditorialDispositionGovernance({
     fingerprintAlgorithm: SIDDHAR_SUBJECT_FINGERPRINT_ALGORITHM,
     fingerprintPattern: SIDDHAR_SUBJECT_FINGERPRINT_PATTERN,
     noRightsDecisionFingerprint: SIDDHAR_NO_RIGHTS_DECISION_FINGERPRINT,
+    supersessionRootValue: 'NONE',
     finalDispositions: [],
     releaseCandidateDispositions: [],
     contradictedManifestStatus: 'CONTRADICTED_DO_NOT_PUBLISH',
@@ -301,6 +303,14 @@ export function parseSiddharEditorialDispositionGovernance({
       path,
       'noRightsDecisionFingerprint',
       `must remain ${SIDDHAR_NO_RIGHTS_DECISION_FINGERPRINT}`,
+    );
+  }
+  if (document.supersessionRootValue !== 'NONE') {
+    addIssue(
+      issues,
+      path,
+      'supersessionRootValue',
+      'must remain NONE',
     );
   }
 
@@ -502,6 +512,7 @@ export function parseSiddharEditorialDispositionGovernance({
     fingerprintAlgorithm: SIDDHAR_SUBJECT_FINGERPRINT_ALGORITHM,
     fingerprintPattern: SIDDHAR_SUBJECT_FINGERPRINT_PATTERN,
     noRightsDecisionFingerprint: SIDDHAR_NO_RIGHTS_DECISION_FINGERPRINT,
+    supersessionRootValue: 'NONE',
     finalDispositions,
     releaseCandidateDispositions,
     contradictedManifestStatus: 'CONTRADICTED_DO_NOT_PUBLISH',
@@ -595,6 +606,245 @@ function buildRightsDecisionMap(rightsDecisionFiles) {
     });
   }
   return decisionsById;
+}
+
+function analyseEditorialLineage({
+  decisionFiles,
+  governance,
+  issues,
+  counters,
+}) {
+  const recordsById = new Map();
+  const childrenByParent = new Map();
+
+  for (const decisionFile of [...decisionFiles].sort((left, right) =>
+    left.path.localeCompare(right.path),
+  )) {
+    if (decisionFile.parseError !== undefined || !isObject(decisionFile.value)) {
+      continue;
+    }
+    const decision = decisionFile.value;
+    if (
+      !isNonEmptyString(decision.decisionId) ||
+      !governance.decisionIdPattern.test(decision.decisionId) ||
+      recordsById.has(decision.decisionId)
+    ) {
+      continue;
+    }
+    recordsById.set(decision.decisionId, {
+      ...decision,
+      path: decisionFile.path,
+    });
+  }
+
+  for (const record of recordsById.values()) {
+    const parentId = record.supersedesDecisionId;
+    if (!isNonEmptyString(parentId)) {
+      addIssue(
+        issues,
+        record.path,
+        'supersedesDecisionId',
+        `must be ${governance.supersessionRootValue} or a SID-ED-DEC-* decision ID`,
+        record.packetId ?? null,
+        record.manifestItemId ?? null,
+        record.decisionId,
+      );
+      continue;
+    }
+    if (parentId === governance.supersessionRootValue) {
+      counters.lineageRootDecisionCount += 1;
+      continue;
+    }
+    if (!governance.decisionIdPattern.test(parentId)) {
+      addIssue(
+        issues,
+        record.path,
+        'supersedesDecisionId',
+        'must reference a valid SID-ED-DEC-* decision ID',
+        record.packetId ?? null,
+        record.manifestItemId ?? null,
+        record.decisionId,
+      );
+      continue;
+    }
+    if (parentId === record.decisionId) {
+      counters.selfSupersessionCount += 1;
+      addIssue(
+        issues,
+        record.path,
+        'supersedesDecisionId',
+        'must not reference the decision itself',
+        record.packetId ?? null,
+        record.manifestItemId ?? null,
+        record.decisionId,
+      );
+      continue;
+    }
+
+    const parent = recordsById.get(parentId);
+    if (parent === undefined) {
+      counters.missingSupersededDecisionCount += 1;
+      addIssue(
+        issues,
+        record.path,
+        'supersedesDecisionId',
+        'referenced superseded decision does not exist',
+        record.packetId ?? null,
+        record.manifestItemId ?? null,
+        record.decisionId,
+      );
+      continue;
+    }
+
+    if (
+      parent.packetId !== record.packetId ||
+      parent.manifestItemId !== record.manifestItemId
+    ) {
+      counters.crossSubjectSupersessionCount += 1;
+      addIssue(
+        issues,
+        record.path,
+        'supersedesDecisionId',
+        'supersession must remain on the same packet and manifest item',
+        record.packetId ?? null,
+        record.manifestItemId ?? null,
+        record.decisionId,
+      );
+    }
+
+    if (
+      isIsoDate(parent.decidedOn) &&
+      isIsoDate(record.decidedOn) &&
+      record.decidedOn <= parent.decidedOn
+    ) {
+      counters.supersessionChronologyViolationCount += 1;
+      addIssue(
+        issues,
+        record.path,
+        'decidedOn',
+        'replacement decision must be later than the superseded decision',
+        record.packetId ?? null,
+        record.manifestItemId ?? null,
+        record.decisionId,
+      );
+    }
+
+    const children = childrenByParent.get(parentId) ?? [];
+    children.push(record.decisionId);
+    childrenByParent.set(parentId, children);
+    counters.supersessionEdgeCount += 1;
+  }
+
+  for (const [parentId, childIds] of childrenByParent.entries()) {
+    if (childIds.length > 1) {
+      counters.supersessionBranchCount += 1;
+      const parent = recordsById.get(parentId);
+      addIssue(
+        issues,
+        parent?.path ?? '(editorial decisions)',
+        'supersedesDecisionId',
+        `${parentId} is superseded by ${childIds.length} decisions; lineage must not branch`,
+        parent?.packetId ?? null,
+        parent?.manifestItemId ?? null,
+        parentId,
+      );
+    }
+  }
+
+  const cycleMembers = new Set();
+  for (const record of recordsById.values()) {
+    const pathIds = [];
+    const seenAt = new Map();
+    let currentId = record.decisionId;
+    while (recordsById.has(currentId)) {
+      if (seenAt.has(currentId)) {
+        const cycleStart = seenAt.get(currentId);
+        for (const cycleId of pathIds.slice(cycleStart)) {
+          cycleMembers.add(cycleId);
+        }
+        break;
+      }
+      seenAt.set(currentId, pathIds.length);
+      pathIds.push(currentId);
+      const parentId = recordsById.get(currentId)?.supersedesDecisionId;
+      if (
+        !isNonEmptyString(parentId) ||
+        parentId === governance.supersessionRootValue ||
+        !recordsById.has(parentId)
+      ) {
+        break;
+      }
+      currentId = parentId;
+    }
+  }
+  if (cycleMembers.size > 0) {
+    counters.supersessionCycleCount = cycleMembers.size;
+    for (const decisionId of [...cycleMembers].sort((left, right) =>
+      left.localeCompare(right),
+    )) {
+      const record = recordsById.get(decisionId);
+      addIssue(
+        issues,
+        record?.path ?? '(editorial decisions)',
+        'supersedesDecisionId',
+        'supersession lineage contains a cycle',
+        record?.packetId ?? null,
+        record?.manifestItemId ?? null,
+        decisionId,
+      );
+    }
+  }
+
+  const supersededDecisionIds = new Set(childrenByParent.keys());
+  const currentDecisionIds = new Set(
+    [...recordsById.keys()].filter((decisionId) => !supersededDecisionIds.has(decisionId)),
+  );
+
+  const recordIdsByPacket = new Map();
+  for (const record of recordsById.values()) {
+    if (!isNonEmptyString(record.packetId)) continue;
+    const ids = recordIdsByPacket.get(record.packetId) ?? [];
+    ids.push(record.decisionId);
+    recordIdsByPacket.set(record.packetId, ids);
+  }
+
+  for (const [packetId, decisionIds] of recordIdsByPacket.entries()) {
+    const currentIds = decisionIds.filter((decisionId) => currentDecisionIds.has(decisionId));
+    if (currentIds.length > 1) {
+      counters.multipleCurrentDecisionCount += 1;
+      addIssue(
+        issues,
+        '(editorial decisions)',
+        'packetId',
+        `${packetId} has ${currentIds.length} current decisions; exactly one current lineage head is allowed`,
+        packetId,
+      );
+    } else if (currentIds.length === 0) {
+      counters.packetWithoutCurrentDecisionCount += 1;
+      addIssue(
+        issues,
+        '(editorial decisions)',
+        'packetId',
+        `${packetId} has editorial history but no current lineage head`,
+        packetId,
+      );
+    }
+  }
+
+  const lineageStateByDecisionId = new Map();
+  for (const decisionId of recordsById.keys()) {
+    lineageStateByDecisionId.set(
+      decisionId,
+      supersededDecisionIds.has(decisionId) ? 'SUPERSEDED' : 'CURRENT',
+    );
+  }
+
+  return {
+    recordsById,
+    currentDecisionIds,
+    supersededDecisionIds,
+    lineageStateByDecisionId,
+  };
 }
 
 function reviewerIsAuthorisedEditorial(reviewer) {
@@ -706,6 +956,7 @@ function validateEditorialDecision({
   counters,
   decisionsByPacket,
   fingerprintAssessments,
+  lineageStateByDecisionId,
 }) {
   const path = decisionFile.path;
   const initialIssueCount = issues.length;
@@ -726,6 +977,9 @@ function validateEditorialDecision({
   const manifestItemId = isNonEmptyString(decision.manifestItemId)
     ? decision.manifestItemId
     : null;
+  const lineageState =
+    decisionId === null ? 'INVALID' : lineageStateByDecisionId.get(decisionId) ?? 'INVALID';
+  const isCurrentDecision = lineageState === 'CURRENT';
   const fingerprintStructureValid =
     decision.subjectFingerprintAlgorithm === governance.fingerprintAlgorithm &&
     isSiddharSubjectFingerprint(decision.packetFingerprint) &&
@@ -808,6 +1062,21 @@ function validateEditorialDecision({
       path,
       'rightsDecisionFingerprint',
       `must be a lowercase sha256 canonical-JSON fingerprint or ${governance.noRightsDecisionFingerprint}`,
+      packetId,
+      manifestItemId,
+      decisionId,
+    );
+  }
+  if (
+    !isNonEmptyString(decision.supersedesDecisionId) ||
+    (decision.supersedesDecisionId !== governance.supersessionRootValue &&
+      !governance.decisionIdPattern.test(decision.supersedesDecisionId))
+  ) {
+    addIssue(
+      issues,
+      path,
+      'supersedesDecisionId',
+      `must be ${governance.supersessionRootValue} or a SID-ED-DEC-* decision ID`,
       packetId,
       manifestItemId,
       decisionId,
@@ -917,7 +1186,7 @@ function validateEditorialDecision({
       manifestItemId,
       decisionId,
     );
-  } else {
+  } else if (isCurrentDecision) {
     const reviewer = governance.reviewersById.get(decision.editorialReviewerId);
     if (!reviewerIsAuthorisedEditorial(reviewer)) {
       counters.unauthorisedEditorialReviewerCount += 1;
@@ -925,7 +1194,7 @@ function validateEditorialDecision({
         issues,
         path,
         'editorialReviewerId',
-        'must reference an active, conflict-cleared reviewer authorised for EDITORIAL',
+        'current decision must reference an active, conflict-cleared reviewer authorised for EDITORIAL',
         packetId,
         manifestItemId,
         decisionId,
@@ -1062,16 +1331,18 @@ function validateEditorialDecision({
     ) {
       packetFingerprintFresh = true;
     } else if (isSiddharSubjectFingerprint(decision.packetFingerprint)) {
-      counters.stalePacketFingerprintCount += 1;
-      addIssue(
-        issues,
-        path,
-        'packetFingerprint',
-        'is stale because the canonical evidence packet changed after editorial sign-off',
-        packetId,
-        manifestItemId,
-        decisionId,
-      );
+      if (isCurrentDecision) {
+        counters.stalePacketFingerprintCount += 1;
+        addIssue(
+          issues,
+          path,
+          'packetFingerprint',
+          'current decision is stale because the canonical evidence packet changed after editorial sign-off',
+          packetId,
+          manifestItemId,
+          decisionId,
+        );
+      }
     }
 
     const rightsDecisionId = packet.rights?.decisionId;
@@ -1107,16 +1378,18 @@ function validateEditorialDecision({
       decision.rightsDecisionFingerprint === governance.noRightsDecisionFingerprint ||
       isSiddharSubjectFingerprint(decision.rightsDecisionFingerprint)
     ) {
-      counters.staleRightsDecisionFingerprintCount += 1;
-      addIssue(
-        issues,
-        path,
-        'rightsDecisionFingerprint',
-        'is stale because the referenced rights decision changed after editorial sign-off',
-        packetId,
-        manifestItemId,
-        decisionId,
-      );
+      if (isCurrentDecision) {
+        counters.staleRightsDecisionFingerprintCount += 1;
+        addIssue(
+          issues,
+          path,
+          'rightsDecisionFingerprint',
+          'current decision is stale because the referenced rights decision changed after editorial sign-off',
+          packetId,
+          manifestItemId,
+          decisionId,
+        );
+      }
     }
 
     fingerprintState =
@@ -1126,8 +1399,9 @@ function validateEditorialDecision({
           : 'STALE'
         : 'INVALID';
 
-    const snapshots = [
-      ['manifestStatusObserved', manifestItem.status],
+    if (isCurrentDecision) {
+      const snapshots = [
+        ['manifestStatusObserved', manifestItem.status],
       ['packetSubmissionStatusObserved', packet.submissionStatus],
       ['packetProposedDispositionObserved', packet.proposedDisposition],
       ['rightsStatusObserved', packet.rights?.status],
@@ -1286,20 +1560,21 @@ function validateEditorialDecision({
       );
     }
 
-    if (
-      manifestItem.status === governance.contradictedManifestStatus &&
-      !governance.contradictedAllowedDispositions.includes(decision.finalDisposition)
-    ) {
-      counters.contradictionBlockCount += 1;
-      addIssue(
-        issues,
-        path,
-        'finalDisposition',
-        'contradicted manifest items remain blocked from release-candidate dispositions',
-        packetId,
-        manifestItemId,
-        decisionId,
-      );
+      if (
+        manifestItem.status === governance.contradictedManifestStatus &&
+        !governance.contradictedAllowedDispositions.includes(decision.finalDisposition)
+      ) {
+        counters.contradictionBlockCount += 1;
+        addIssue(
+          issues,
+          path,
+          'finalDisposition',
+          'contradicted manifest items remain blocked from release-candidate dispositions',
+          packetId,
+          manifestItemId,
+          decisionId,
+        );
+      }
     }
   }
 
@@ -1313,6 +1588,7 @@ function validateEditorialDecision({
     fingerprintState,
     packetFingerprintFresh,
     rightsDecisionFingerprintFresh,
+    lineageState,
   });
 
   if (packetId !== null) {
@@ -1329,6 +1605,8 @@ function validateEditorialDecision({
     ...decision,
     path,
     rightsState: packetRightsState(packet),
+    lineageState,
+    isCurrentDecision,
   };
 }
 
@@ -1404,6 +1682,16 @@ export function validateSiddharEditorialDisposition({
     malformedFingerprintCount: 0,
     stalePacketFingerprintCount: 0,
     staleRightsDecisionFingerprintCount: 0,
+    lineageRootDecisionCount: 0,
+    supersessionEdgeCount: 0,
+    missingSupersededDecisionCount: 0,
+    selfSupersessionCount: 0,
+    crossSubjectSupersessionCount: 0,
+    supersessionChronologyViolationCount: 0,
+    supersessionBranchCount: 0,
+    supersessionCycleCount: 0,
+    multipleCurrentDecisionCount: 0,
+    packetWithoutCurrentDecisionCount: 0,
   };
 
   if (!isIsoDate(today)) {
@@ -1415,6 +1703,12 @@ export function validateSiddharEditorialDisposition({
     reviewerGovernance,
     submissionContract,
     issues,
+  });
+  const lineage = analyseEditorialLineage({
+    decisionFiles: editorialDecisionFiles,
+    governance,
+    issues,
+    counters,
   });
   const manifestItems = buildManifestMap(manifest, issues);
   const packetsById = buildPacketMap(packetFiles, issues);
@@ -1470,20 +1764,17 @@ export function validateSiddharEditorialDisposition({
         counters,
         decisionsByPacket,
         fingerprintAssessments,
+        lineageStateByDecisionId: lineage.lineageStateByDecisionId,
       }),
     );
   }
 
   for (const [packetId, decisionIds] of decisionsByPacket.entries()) {
-    if (decisionIds.length > 1) {
+    const currentIds = decisionIds.filter(
+      (decisionId) => lineage.lineageStateByDecisionId.get(decisionId) === 'CURRENT',
+    );
+    if (currentIds.length > 1) {
       counters.duplicatePacketDecisionCount += 1;
-      addIssue(
-        issues,
-        '(editorial decisions)',
-        'packetId',
-        `${packetId} is referenced by ${decisionIds.length} editorial decisions; exactly one current decision is allowed`,
-        packetId,
-      );
     }
   }
 
@@ -1496,7 +1787,7 @@ export function validateSiddharEditorialDisposition({
 
   const decisionsByManifest = new Map();
   for (const decision of validDecisions) {
-    if (decision === null) continue;
+    if (decision === null || !decision.isCurrentDecision) continue;
     const decisions = decisionsByManifest.get(decision.manifestItemId) ?? [];
     decisions.push(decision);
     decisionsByManifest.set(decision.manifestItemId, decisions);
@@ -1536,7 +1827,9 @@ export function validateSiddharEditorialDisposition({
   const fingerprintCoverageByManifestItem = [...manifestItems.values()]
     .map((manifestItem) => {
       const assessments = fingerprintAssessments.filter(
-        (assessment) => assessment.manifestItemId === manifestItem.id,
+        (assessment) =>
+          assessment.manifestItemId === manifestItem.id &&
+          assessment.lineageState === 'CURRENT',
       );
       const freshDecisionCount = assessments.filter(
         (assessment) => assessment.fingerprintState === 'FRESH',
@@ -1568,20 +1861,60 @@ export function validateSiddharEditorialDisposition({
     })
     .sort((left, right) => left.manifestItemId.localeCompare(right.manifestItemId));
 
+  const currentFingerprintAssessments = fingerprintAssessments.filter(
+    (assessment) => assessment.lineageState === 'CURRENT',
+  );
   const fingerprintCounts = {
-    FRESH: fingerprintAssessments.filter(
+    FRESH: currentFingerprintAssessments.filter(
       (assessment) => assessment.fingerprintState === 'FRESH',
     ).length,
-    STALE: fingerprintAssessments.filter(
+    STALE: currentFingerprintAssessments.filter(
       (assessment) => assessment.fingerprintState === 'STALE',
     ).length,
-    INVALID: fingerprintAssessments.filter(
+    INVALID: currentFingerprintAssessments.filter(
       (assessment) => assessment.fingerprintState === 'INVALID',
     ).length,
     NO_DECISION: fingerprintCoverageByManifestItem.filter(
       (item) => item.fingerprintState === 'NO_DECISION',
     ).length,
   };
+
+  const lineageCoverageByManifestItem = [...manifestItems.values()]
+    .map((manifestItem) => {
+      const decisions = [...lineage.recordsById.values()].filter(
+        (decision) => decision.manifestItemId === manifestItem.id,
+      );
+      const currentDecisions = decisions.filter((decision) =>
+        lineage.currentDecisionIds.has(decision.decisionId),
+      );
+      const supersededDecisions = decisions.filter((decision) =>
+        lineage.supersededDecisionIds.has(decision.decisionId),
+      );
+      const currentDecisionId =
+        currentDecisions.length === 1 ? currentDecisions[0].decisionId : null;
+      let lineageState = 'NO_DECISION';
+      if (decisions.length > 0) {
+        lineageState =
+          currentDecisions.length === 1 ? 'CURRENT' : 'INVALID_LINEAGE';
+      }
+      return {
+        manifestItemId: manifestItem.id,
+        siddhar: manifestItem.siddhar,
+        priority: manifestItem.priority,
+        decisionCount: decisions.length,
+        currentDecisionCount: currentDecisions.length,
+        supersededDecisionCount: supersededDecisions.length,
+        currentDecisionId,
+        lineageState,
+      };
+    })
+    .sort((left, right) => left.manifestItemId.localeCompare(right.manifestItemId));
+
+  const supersededStaleFingerprintDecisionCount = fingerprintAssessments.filter(
+    (assessment) =>
+      assessment.lineageState === 'SUPERSEDED' &&
+      assessment.fingerprintState === 'STALE',
+  ).length;
 
   return {
     ok: issues.length === 0,
@@ -1600,6 +1933,19 @@ export function validateSiddharEditorialDisposition({
     rightsDispositionConflictCount: counters.rightsDispositionConflictCount,
     contradictionBlockCount: counters.contradictionBlockCount,
     duplicatePacketDecisionCount: counters.duplicatePacketDecisionCount,
+    lineageRootDecisionCount: counters.lineageRootDecisionCount,
+    supersessionEdgeCount: counters.supersessionEdgeCount,
+    missingSupersededDecisionCount: counters.missingSupersededDecisionCount,
+    selfSupersessionCount: counters.selfSupersessionCount,
+    crossSubjectSupersessionCount: counters.crossSubjectSupersessionCount,
+    supersessionChronologyViolationCount: counters.supersessionChronologyViolationCount,
+    supersessionBranchCount: counters.supersessionBranchCount,
+    supersessionCycleCount: counters.supersessionCycleCount,
+    multipleCurrentDecisionCount: counters.multipleCurrentDecisionCount,
+    packetWithoutCurrentDecisionCount: counters.packetWithoutCurrentDecisionCount,
+    currentEditorialDecisionCount: lineage.currentDecisionIds.size,
+    supersededEditorialDecisionCount: lineage.supersededDecisionIds.size,
+    supersededStaleFingerprintDecisionCount,
     malformedFingerprintCount: counters.malformedFingerprintCount,
     stalePacketFingerprintCount: counters.stalePacketFingerprintCount,
     staleRightsDecisionFingerprintCount: counters.staleRightsDecisionFingerprintCount,
@@ -1632,6 +1978,7 @@ export function validateSiddharEditorialDisposition({
     fingerprintAlgorithm: governance.fingerprintAlgorithm,
     fingerprintCounts,
     fingerprintCoverageByManifestItem,
+    lineageCoverageByManifestItem,
     readinessByManifestItem,
     issues: issues.sort((left, right) =>
       `${left.path}:${left.field}:${left.message}`.localeCompare(
@@ -1687,7 +2034,8 @@ function run() {
 
   console.log(
     `Siddhar editorial disposition passed: ${result.validEditorialDecisionCount}/${result.editorialDecisionFileCount} decisions valid, ` +
-      `${result.freshFingerprintDecisionCount} fresh / ${result.staleFingerprintDecisionCount} stale subject fingerprints, ` +
+      `${result.currentEditorialDecisionCount} current / ${result.supersededEditorialDecisionCount} superseded decisions, ` +
+      `${result.freshFingerprintDecisionCount} fresh / ${result.staleFingerprintDecisionCount} stale current subject fingerprints, ` +
       `${result.nonProductionReadyManifestItems}/${result.manifestItemCount} manifest items non-production ready, ` +
       `${result.contradictedBlockedManifestItems} contradicted items blocked, ` +
       '0 automatic manifest changes, 0 production-eligible items, 0 publication approvals.',
