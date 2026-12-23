@@ -1,0 +1,52 @@
+name: Temporary Lineage Dependency Audit Fix
+
+on:
+  push:
+    branches:
+      - quality/siddhar-editorial-lineage
+    paths:
+      - .github/workflows/temporary-lineage-audit-fix.yml
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout working branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: quality/siddhar-editorial-lineage
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+
+      - name: Apply non-major audit fixes
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global npm@11
+          npm --version
+          npm ci --no-audit --no-fund
+          npm audit fix --ignore-scripts --no-fund
+          npm audit --audit-level=high
+
+      - name: Commit security refresh
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          git diff --cached --check
+          if git diff --cached --quiet; then
+            echo "No dependency changes required"
+            exit 0
+          fi
+          git commit -m "fix(security): refresh transitive audit dependencies"
+          git push origin HEAD:quality/siddhar-editorial-lineage
