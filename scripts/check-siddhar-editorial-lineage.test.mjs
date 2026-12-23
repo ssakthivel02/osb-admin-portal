@@ -215,6 +215,10 @@ function sha256(content) {
   return createHash('sha256').update(content).digest('hex');
 }
 
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
 function writeSource(root, packetId) {
   const path = `docs/content-intake/evidence/uploads/source-${packetId}.pdf`;
   const absolute = join(root, path);
@@ -455,7 +459,7 @@ describe('Siddhar editorial supersession lineage', () => {
   it('accepts a replacement that supersedes the root decision', () => {
     const root = createRoot();
     const oldPacket = packet({ root, note: 'Original reviewed packet.' });
-    const currentPacket = structuredClone(oldPacket);
+    const currentPacket = cloneJson(oldPacket);
     currentPacket.notes = 'Re-reviewed packet after editorial correction.';
     currentPacket.review = reviews(currentReviewer);
     const firstId = 'SID-ED-DEC-20260707-001';
@@ -489,7 +493,7 @@ describe('Siddhar editorial supersession lineage', () => {
   it('does not require a superseded historical reviewer to remain active', () => {
     const root = createRoot();
     const oldPacket = packet({ root, reviewer: oldReviewer, note: 'Historical packet.' });
-    const currentPacket = structuredClone(oldPacket);
+    const currentPacket = cloneJson(oldPacket);
     currentPacket.review = reviews(currentReviewer);
     currentPacket.notes = 'Current packet after re-review.';
     const firstId = 'SID-ED-DEC-20260707-001';
@@ -821,7 +825,7 @@ describe('Siddhar editorial supersession lineage', () => {
   it('rejects a stale current lineage head', () => {
     const root = createRoot();
     const oldPacket = packet({ root, note: 'Signed packet.' });
-    const currentPacket = structuredClone(oldPacket);
+    const currentPacket = cloneJson(oldPacket);
     currentPacket.notes = 'Changed without replacement decision.';
     const current = decision({
       packetValue: currentPacket,
@@ -842,7 +846,7 @@ describe('Siddhar editorial supersession lineage', () => {
   it('accepts a fresh replacement after the packet changed', () => {
     const root = createRoot();
     const oldPacket = packet({ root, note: 'Signed packet.' });
-    const currentPacket = structuredClone(oldPacket);
+    const currentPacket = cloneJson(oldPacket);
     currentPacket.notes = 'Changed and re-reviewed packet.';
     const firstId = 'SID-ED-DEC-20260707-001';
     const result = validate({
